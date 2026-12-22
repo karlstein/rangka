@@ -180,12 +180,21 @@ func (h *Handler) DeleteTask(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) GetTaskByCode(w http.ResponseWriter, r *http.Request) {
 	au, _ := auth.UserFromContext(r.Context())
-	code := r.PathValue("code")
-	detail, err := h.svc.GetTaskByCode(r.Context(), code, au.ID)
+	code := strings.TrimSpace(r.PathValue("code"))
+	var (
+		detail TaskDetail
+		err    error
+	)
+	if taskID, parseErr := uuid.Parse(code); parseErr == nil {
+		detail, err = h.svc.GetTaskByID(r.Context(), taskID, au.ID)
+	} else {
+		detail, err = h.svc.GetTaskByCode(r.Context(), code, au.ID)
+	}
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
+	detail = normalizeTaskDetail(detail)
 	if r.URL.Query().Get("format") == "md" {
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("# %s: %s\n\n", detail.Task.Code, detail.Task.Title))

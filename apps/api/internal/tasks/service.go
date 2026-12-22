@@ -470,6 +470,31 @@ type TaskDetail struct {
 	Comments   []TaskComment  `json:"comments"`
 }
 
+func normalizeTaskDetail(detail TaskDetail) TaskDetail {
+	if detail.DocLinks == nil {
+		detail.DocLinks = []TaskDocLink{}
+	}
+	if detail.Activities == nil {
+		detail.Activities = []TaskActivity{}
+	}
+	if detail.Comments == nil {
+		detail.Comments = []TaskComment{}
+	}
+	return detail
+}
+
+func (s *Service) buildTaskDetail(ctx context.Context, t Task) TaskDetail {
+	links, _ := s.ListDocLinksForTask(ctx, t.ID)
+	acts, _ := s.ListActivities(ctx, t.ID)
+	comments, _ := s.ListComments(ctx, t.ID)
+	return normalizeTaskDetail(TaskDetail{
+		Task:       t,
+		DocLinks:   links,
+		Activities: acts,
+		Comments:   comments,
+	})
+}
+
 func (s *Service) GetTaskByID(ctx context.Context, taskID, userID uuid.UUID) (TaskDetail, error) {
 	if err := auth.RequireScope(ctx, auth.ScopeTasksRead); err != nil {
 		return TaskDetail{}, err
@@ -482,7 +507,7 @@ func (s *Service) GetTaskByID(ctx context.Context, taskID, userID uuid.UUID) (Ta
 		       p.workspace_id
 		FROM tasks t
 		JOIN projects p ON p.id = t.project_id
-		WHERE t.id = $1 AND t.deleted_at IS NULL
+		WHERE t.id = $1 AND t.deleted_at IS NULL AND p.deleted_at IS NULL
 	`, taskID).Scan(
 		&t.ID, &t.ProjectID, &t.SprintID, &t.ParentTaskID, &t.Code, &t.Title, &t.DescriptionJSON, &t.DescriptionText,
 		&t.StatusID, &t.Priority, &t.StoryPoints, &t.Position, &t.AssigneeID, &t.ReporterID, &t.DueDate, &t.CreatedAt, &t.UpdatedAt,
@@ -498,15 +523,7 @@ func (s *Service) GetTaskByID(ctx context.Context, taskID, userID uuid.UUID) (Ta
 		return TaskDetail{}, err
 	}
 
-	links, _ := s.ListDocLinksForTask(ctx, t.ID)
-	acts, _ := s.ListActivities(ctx, t.ID)
-	comments, _ := s.ListComments(ctx, t.ID)
-	return TaskDetail{
-		Task:       t,
-		DocLinks:   links,
-		Activities: acts,
-		Comments:   comments,
-	}, nil
+	return s.buildTaskDetail(ctx, t), nil
 }
 
 func (s *Service) GetTaskByCode(ctx context.Context, code string, userID uuid.UUID) (TaskDetail, error) {
@@ -521,8 +538,13 @@ func (s *Service) GetTaskByCode(ctx context.Context, code string, userID uuid.UU
 		       p.workspace_id
 		FROM tasks t
 		JOIN projects p ON p.id = t.project_id
-		WHERE UPPER(t.code) = UPPER($1) AND t.deleted_at IS NULL
-	`, code).Scan(
+		WHERE UPPER(t.code) = UPPER($1) AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+		ORDER BY EXISTS (
+			SELECT 1 FROM workspace_members wm
+			WHERE wm.workspace_id = p.workspace_id AND wm.user_id = $2
+		) DESC, t.created_at DESC
+		LIMIT 1
+	`, code, userID).Scan(
 		&t.ID, &t.ProjectID, &t.SprintID, &t.ParentTaskID, &t.Code, &t.Title, &t.DescriptionJSON, &t.DescriptionText,
 		&t.StatusID, &t.Priority, &t.StoryPoints, &t.Position, &t.AssigneeID, &t.ReporterID, &t.DueDate, &t.CreatedAt, &t.UpdatedAt,
 		&wsID,
@@ -537,15 +559,7 @@ func (s *Service) GetTaskByCode(ctx context.Context, code string, userID uuid.UU
 		return TaskDetail{}, err
 	}
 
-	links, _ := s.ListDocLinksForTask(ctx, t.ID)
-	acts, _ := s.ListActivities(ctx, t.ID)
-	comments, _ := s.ListComments(ctx, t.ID)
-	return TaskDetail{
-		Task:       t,
-		DocLinks:   links,
-		Activities: acts,
-		Comments:   comments,
-	}, nil
+	return s.buildTaskDetail(ctx, t), nil
 }
 
 func (s *Service) ListDocLinksForTask(ctx context.Context, taskID uuid.UUID) ([]TaskDocLink, error) {
@@ -561,7 +575,7 @@ func (s *Service) ListDocLinksForTask(ctx context.Context, taskID uuid.UUID) ([]
 		return nil, err
 	}
 	defer rows.Close()
-	var out []TaskDocLink
+	out := make([]TaskDocLink, 0)
 	for rows.Next() {
 		var l TaskDocLink
 		if err := rows.Scan(&l.ID, &l.TaskID, &l.TaskCode, &l.TaskTitle, &l.DocumentID, &l.DocumentTitle, &l.BlockID, &l.BlockContentHash, &l.IsOutOfSync, &l.IsOrphaned, &l.CreatedAt); err != nil {
@@ -595,7 +609,7 @@ func (s *Service) ListDocLinksForDocument(ctx context.Context, docID, userID uui
 		return nil, err
 	}
 	defer rows.Close()
-	var out []TaskDocLink
+	out := make([]TaskDocLink, 0)
 	for rows.Next() {
 		var l TaskDocLink
 		if err := rows.Scan(&l.ID, &l.TaskID, &l.TaskCode, &l.TaskTitle, &l.DocumentID, &l.DocumentTitle, &l.BlockID, &l.BlockContentHash, &l.IsOutOfSync, &l.IsOrphaned, &l.CreatedAt); err != nil {
@@ -619,7 +633,7 @@ func (s *Service) ListActivities(ctx context.Context, taskID uuid.UUID) ([]TaskA
 		return nil, err
 	}
 	defer rows.Close()
-	var out []TaskActivity
+	out := make([]TaskActivity, 0)
 	for rows.Next() {
 		var a TaskActivity
 		if err := rows.Scan(&a.ID, &a.TaskID, &a.ActorID, &a.ActorName, &a.Action, &a.OldValue, &a.NewValue, &a.CreatedAt); err != nil {
@@ -642,7 +656,7 @@ func (s *Service) ListComments(ctx context.Context, taskID uuid.UUID) ([]TaskCom
 		return nil, err
 	}
 	defer rows.Close()
-	var out []TaskComment
+	out := make([]TaskComment, 0)
 	for rows.Next() {
 		var c TaskComment
 		if err := rows.Scan(&c.ID, &c.TaskID, &c.ParentID, &c.AuthorID, &c.AuthorName, &c.Body, &c.MentionedUserIDs, &c.CreatedAt, &c.UpdatedAt); err != nil {

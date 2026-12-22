@@ -38,6 +38,13 @@ function DraggableTaskCard({
       {...listeners}
       {...attributes}
       onClick={onClick}
+      onKeyDown={(e) => {
+        listeners?.onKeyDown?.(e);
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onClick();
+        }
+      }}
       className={`cursor-pointer rounded-lg border border-slate-200 bg-white p-3 shadow-xs hover:border-blue-300 ${
         isDragging ? 'opacity-60 ring-2 ring-blue-500' : ''
       }`}

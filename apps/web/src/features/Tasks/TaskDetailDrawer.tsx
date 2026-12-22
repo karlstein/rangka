@@ -4,6 +4,7 @@ import { apiFetch } from '../../lib/api';
 import {
   FIBONACCI_OPTIONS,
   LINEAR_OPTIONS,
+  POINTS_TO_TSHIRT,
   TSHIRT_OPTIONS,
   formatStoryPoints,
   tshirtToNumeric,
@@ -38,9 +39,9 @@ interface TaskGitLink {
 
 interface TaskDetailResponse {
   task: TaskItem;
-  doc_links: TaskDocLink[];
-  activities: { id: string; actor_name: string; action: string; created_at: string }[];
-  comments: { id: string; author_name: string; body: string; created_at: string }[];
+  doc_links?: TaskDocLink[] | null;
+  activities?: { id: string; actor_name: string; action: string; created_at: string }[] | null;
+  comments?: { id: string; author_name: string; body: string; created_at: string }[] | null;
 }
 
 export interface TaskDetailDrawerProps {
@@ -63,55 +64,117 @@ export function TaskDetailDrawer({
   const [runs, setRuns] = useState<CIPipelineRun[]>([]);
   const [commentBody, setCommentBody] = useState('');
   const [logText, setLogText] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
-    const [d, gc] = await Promise.all([
-      apiFetch<TaskDetailResponse>(`/api/v1/tasks/${task.code}`),
-      apiFetch<{ git_links: TaskGitLink[]; pipeline_runs: CIPipelineRun[] }>(
+    setLoading(true);
+    setError(null);
+    const [detailRes, gitCiRes] = await Promise.allSettled([
+      apiFetch<TaskDetailResponse>(`/api/v1/tasks/${task.id}`),
+      apiFetch<{ git_links?: TaskGitLink[] | null; pipeline_runs?: CIPipelineRun[] | null }>(
         `/api/v1/tasks/${task.id}/git-ci`,
       ),
     ]);
-    setDetail(d);
-    setGitLinks(gc.git_links);
-    setRuns(gc.pipeline_runs);
-  }, [task.code, task.id]);
+
+    if (detailRes.status === 'fulfilled') {
+      const d = detailRes.value;
+      setDetail({
+        ...d,
+        doc_links: d.doc_links ?? [],
+        activities: d.activities ?? [],
+        comments: d.comments ?? [],
+      });
+    } else {
+      const reason = detailRes.reason;
+      setError(reason instanceof Error ? reason.message : 'Gagal memuat detail task.');
+    }
+
+    if (gitCiRes.status === 'fulfilled') {
+      setGitLinks(gitCiRes.value.git_links ?? []);
+      setRuns(gitCiRes.value.pipeline_runs ?? []);
+    } else {
+      setGitLinks([]);
+      setRuns([]);
+    }
+
+    setLoading(false);
+  }, [task.id]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   const handleUpdate = async (patch: Record<string, unknown>) => {
-    const updated = await apiFetch<TaskItem>(`/api/v1/tasks/${task.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    });
-    onUpdated(updated);
-    await loadAll();
+    setError(null);
+    try {
+      const updated = await apiFetch<TaskItem>(`/api/v1/tasks/${task.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      onUpdated(updated);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memperbarui task.');
+    }
   };
 
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!commentBody.trim()) return;
-    await apiFetch(`/api/v1/tasks/${task.id}/comments`, {
-      method: 'POST',
-      body: JSON.stringify({ body: commentBody.trim() }),
-    });
-    setCommentBody('');
-    await loadAll();
+    setError(null);
+    try {
+      await apiFetch(`/api/v1/tasks/${task.id}/comments`, {
+        method: 'POST',
+        body: JSON.stringify({ body: commentBody.trim() }),
+      });
+      setCommentBody('');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal mengirim komentar.');
+    }
   };
 
   const handleViewLogs = async (runId: string, stepId: string) => {
-    const txt = await apiFetch<string>(`/api/v1/ci/runs/${runId}/steps/${stepId}/logs`);
-    setLogText(txt);
+    setError(null);
+    try {
+      const txt = await apiFetch<string>(`/api/v1/ci/runs/${runId}/steps/${stepId}/logs`);
+      setLogText(txt);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memuat log pipeline.');
+    }
   };
 
   const handleRerun = async (runId: string) => {
-    await apiFetch(`/api/v1/ci/runs/${runId}/rerun`, { method: 'POST' });
-    await loadAll();
+    setError(null);
+    try {
+      await apiFetch(`/api/v1/ci/runs/${runId}/rerun`, { method: 'POST' });
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal menjalankan ulang pipeline.');
+    }
   };
 
+  const docLinks = detail?.doc_links ?? [];
+  const comments = detail?.comments ?? [];
+
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/30">
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-black/30"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="flex h-full w-full max-w-xl flex-col overflow-y-auto bg-white p-6 shadow-xl">
         <div className="flex items-start justify-between border-b pb-4">
           <div>
@@ -120,10 +183,28 @@ export function TaskDetailDrawer({
             </span>
             <h2 className="mt-2 text-lg font-bold text-slate-900">{task.title}</h2>
           </div>
-          <button type="button" onClick={onClose} className="rounded p-1 hover:bg-slate-100">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup detail task"
+            className="rounded p-1 hover:bg-slate-100"
+          >
             <X className="h-5 w-5" />
           </button>
         </div>
+
+        {error && (
+          <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => void loadAll()}
+              className="shrink-0 rounded bg-red-100 px-2 py-0.5 font-medium hover:bg-red-200"
+            >
+              Muat Ulang
+            </button>
+          </div>
+        )}
 
         <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
           <div>
@@ -147,7 +228,7 @@ export function TaskDetailDrawer({
             </label>
             {scale === 'tshirt' ? (
               <select
-                value={task.story_points ?? ''}
+                value={task.story_points != null ? (POINTS_TO_TSHIRT[task.story_points] ?? '') : ''}
                 onChange={(e) => {
                   const val = tshirtToNumeric(e.target.value);
                   void handleUpdate(val ? { story_points: val } : { clear_points: true });
@@ -181,13 +262,17 @@ export function TaskDetailDrawer({
           </div>
         </div>
 
-        {detail && detail.doc_links.length > 0 && (
+        {loading && !detail && (
+          <p className="mt-4 text-xs text-slate-500">Memuat detail task...</p>
+        )}
+
+        {docLinks.length > 0 && (
           <div className="mt-5">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
               Tautan Dokumen PRD
             </h3>
             <div className="mt-2 space-y-1.5">
-              {detail.doc_links.map((l) => (
+              {docLinks.map((l) => (
                 <div key={l.id} className="flex items-center justify-between rounded border p-2 text-xs">
                   <span className="font-medium text-slate-800">{l.document_title}</span>
                   {l.is_orphaned ? (
@@ -295,7 +380,7 @@ export function TaskDetailDrawer({
             </button>
           </form>
           <div className="mt-3 space-y-2">
-            {detail?.comments.map((c) => (
+            {comments.map((c) => (
               <div key={c.id} className="rounded bg-slate-50 p-2.5 text-xs">
                 <div className="font-semibold text-slate-800">{c.author_name}</div>
                 <p className="mt-0.5 text-slate-700">{c.body}</p>
